@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 let API_URL = process.env.REACT_APP_API_URL || process.env.RENDER_API_URL ||
-    (window.location.hostname === 'localhost' ? 'http://localhost:5001' : 'https://trade-app-dashboard.onrender.com');
+    (window.location.hostname === 'localhost' ? 'http://localhost:5001' : 'https://gainful-olive-lemur-07.hostingersite.com');
 
 // Ensure /api suffix is present
 if (!API_URL.endsWith('/api')) {

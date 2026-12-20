@@ -32,7 +32,8 @@ app.use(cors({
       "https://smartsip.co.in",
       "https://www.smartsip.co.in",
       "https://uat.smartsip.co.in",
-      "http://uat.smartsip.co.in"
+      "http://uat.smartsip.co.in",
+      "https://prized-green-grasshopper-87.hostingersite.com"
     ];
     // Allow requests with no origin (like mobile apps or curl requests)
     if (!origin) return callback(null, true);
