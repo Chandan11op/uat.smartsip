@@ -54,13 +54,14 @@ const PnL = () => {
         const combinedTableData = metrics.pureTrades.map(t => {
             const qty = t.allocation_qty || 0;
             const allocationPrice = t.allocation_price || 0;
-            const totalValue = t.total_value || (allocationPrice * qty);
-            const exitValue = t.exit_value || 0;
+            const totalValue = (allocationPrice && qty) ? (allocationPrice * qty) : (t.total_value || 0);
+            const exitValue = t.exit_value || ((t.exit_price || 0) * qty);
             const buyBrok = t.buy_brokerage || 0;
             const sellBrok = t.sell_brokerage || 0;
-            const pnl = t.status === 'OPEN' ? ((t.current_value || totalValue) - (totalValue + buyBrok)) : (t.client_pnl || 0);
+            const currentVal = t.current_value !== undefined ? t.current_value : totalValue;
+            const pnl = t.status === 'OPEN' ? (currentVal - (totalValue + buyBrok)) : ((exitValue - sellBrok) - (totalValue + buyBrok));
             
-            const cmp = t.status === 'OPEN' ? (qty > 0 ? ((t.current_value || totalValue) / qty) : 0) : '-';
+            const cmp = t.status === 'OPEN' ? (qty > 0 ? (currentVal / qty) : 0) : '-';
             
             return {
                 id: t._id,
@@ -156,7 +157,7 @@ const PnL = () => {
         }
     };
 
-    const isXirrValid = summary.totalProfit > 0 && summary.xirrPercent !== null && !isNaN(summary.xirrPercent);
+    const isXirrValid = summary.xirrPercent !== null && !isNaN(summary.xirrPercent) && isFinite(summary.xirrPercent);
 
     return (
         <Layout title="P/L Analysis">
@@ -176,27 +177,9 @@ const PnL = () => {
                     </div>
                 </div>
                 <div className="card">
-                    <div className="metric-label">Holding Value</div>
-                    <div style={{ fontSize: '1.8rem', fontWeight: '700', color: 'var(--primary)' }}>
-                        ₹ {Number(summary.holdingValue).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                    </div>
-                </div>
-                <div className="card">
-                    <div className="metric-label">Total Invested</div>
-                    <div style={{ fontSize: '1.8rem', fontWeight: '700', color: 'var(--text-main)' }}>
-                        ₹ {Number(summary.totalInvested).toLocaleString()}
-                    </div>
-                </div>
-                <div className="card">
                     <div className="metric-label">XIRR %</div>
-                    <div className={isXirrValid ? "text-up" : ""} style={{ fontSize: '1.8rem', fontWeight: '700', color: isXirrValid ? '' : 'var(--text-muted)' }}>
-                        {isXirrValid ? `+${Number(summary.xirrPercent).toFixed(2)}%` : 'NA'}
-                    </div>
-                </div>
-                <div className="card">
-                    <div className="metric-label">Breakeven %</div>
-                    <div className={summary.totalProfit < 0 && summary.holdingValue > 0 ? "text-down" : ""} style={{ fontSize: '1.8rem', fontWeight: '700', color: summary.totalProfit < 0 && summary.holdingValue > 0 ? '' : 'var(--text-muted)' }}>
-                        {summary.totalProfit < 0 && summary.holdingValue > 0 ? `${Number(summary.breakevenPercent).toFixed(2)}%` : 'NA'}
+                    <div className={isXirrValid ? (summary.xirrPercent >= 0 ? "text-up" : "text-down") : ""} style={{ fontSize: '1.8rem', fontWeight: '700', color: isXirrValid ? '' : 'var(--text-muted)' }}>
+                        {isXirrValid ? `${summary.xirrPercent >= 0 ? '+' : ''}${Number(summary.xirrPercent).toFixed(2)}%` : 'NA'}
                     </div>
                 </div>
             </div>

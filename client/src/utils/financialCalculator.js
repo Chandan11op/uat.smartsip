@@ -5,138 +5,40 @@
 
 /**
  * Robust True Date-Aware XIRR Calculation Engine
- * Formula: SUM( C_i / (1 + r)^((Date_i - FirstDate) / 365) ) = 0
- * @param {Array<{date: Date|string, amount: number}>} cashFlows Array of dated cash flows
- * @param {number} guess Initial rate guess
- * @returns {number|null} Calculated rate as percentage (e.g. 14.87) or null if mathematically invalid / non-convergent / same-day
+ * Normalizes dates to UTC midnight and uses a 365-day year basis.
+ * @param {Array<number>} cashflows Array of cash flow amounts
+ * @param {Array<Date>} dates Array of corresponding Date objects
+ * @returns {number} Calculated rate as percentage (e.g. 87.30)
  */
-export const calculateXIRR = (cashFlows, guess = 0.1) => {
-    if (!cashFlows || cashFlows.length < 2) return null;
+export function calculateXIRR(cashflows, dates) {
+    if (!cashflows || cashflows.length < 2 || cashflows.length !== dates.length) return 0;
 
-    // Filter invalid entries
-    const validFlows = cashFlows.filter(cf => cf && cf.date && !isNaN(cf.amount) && cf.amount !== 0);
-    if (validFlows.length < 2) return null;
+    const normalizeDate = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    const d0 = normalizeDate(dates[0]);
+    const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
-    // Sort cash flows chronologically by exact timestamp
-    const sorted = [...validFlows].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    const days = dates.map((d) => (normalizeDate(d) - d0) / MS_PER_DAY);
 
-    // Check same-time condition: if all flows occur on the exact same millisecond, annualized return is undefined
-    const firstTime = new Date(sorted[0].date).getTime();
-    const lastTime = new Date(sorted[sorted.length - 1].date).getTime();
-    if (lastTime <= firstTime) {
-        return null; // Same millisecond edge case
-    }
+    const xnpv = (rate) =>
+        cashflows.reduce((sum, cf, i) => sum + cf / Math.pow(1 + rate, days[i] / 365), 0);
 
-    // Must have at least one positive and one negative cash flow
-    let hasPositive = false;
-    let hasNegative = false;
-    for (const cf of sorted) {
-        if (cf.amount > 0) hasPositive = true;
-        if (cf.amount < 0) hasNegative = true;
-    }
-    if (!hasPositive || !hasNegative) return null;
+    const dxnpv = (rate) =>
+        cashflows.reduce(
+            (sum, cf, i) =>
+                sum - ((days[i] / 365) * cf) / Math.pow(1 + rate, days[i] / 365 + 1),
+            0
+        );
 
-    const t0 = firstTime;
-
-    // NPV function
-    const getNPV = (rate) => {
-        let npv = 0;
-        const base = 1 + rate;
-        if (base <= 0) return NaN;
-        for (const cf of sorted) {
-            const days = (new Date(cf.date).getTime() - t0) / (1000 * 3600 * 24);
-            npv += cf.amount / Math.pow(base, days / 365);
-        }
-        return npv;
-    };
-
-    // NPV Derivative function
-    const getNPVDerivative = (rate) => {
-        let npvDeriv = 0;
-        const base = 1 + rate;
-        if (base <= 0) return NaN;
-        for (const cf of sorted) {
-            const days = (new Date(cf.date).getTime() - t0) / (1000 * 3600 * 24);
-            if (days > 0) {
-                npvDeriv -= (days / 365) * cf.amount * Math.pow(base, -(days / 365) - 1);
-            }
-        }
-        return npvDeriv;
-    };
-
-    // 1. Try Newton-Raphson method first
-    let rate = guess;
-    const maxNrIterations = 100;
-    const tolerance = 1e-6;
-    let nrSuccess = false;
-
-    for (let i = 0; i < maxNrIterations; i++) {
-        const npv = getNPV(rate);
-        if (isNaN(npv)) {
-            rate = (rate + 0.1) / 2;
-            continue;
-        }
-
-        if (Math.abs(npv) < tolerance) {
-            nrSuccess = true;
-            break;
-        }
-
-        const deriv = getNPVDerivative(rate);
-        if (isNaN(deriv) || Math.abs(deriv) < 1e-12) {
-            break; // Flat derivative, break to bisection fallback
-        }
-
-        const nextRate = rate - (npv / deriv);
-        if (nextRate <= -0.9999) {
-            rate = (rate - 0.9999) / 2;
-        } else {
-            rate = nextRate;
-        }
-    }
-
-    if (nrSuccess && !isNaN(rate) && rate > -0.9999 && isFinite(rate)) {
-        return rate * 100;
-    }
-
-    // 2. Bisection Fallback
-    let low = -0.9999;
-    let high = 10.0;
-    
-    let npvLow = getNPV(low);
-    let npvHigh = getNPV(high);
-
-    while (npvLow * npvHigh > 0 && high < 1e12 && isFinite(high)) {
-        high *= 2;
-        npvHigh = getNPV(high);
-    }
-
-    if (npvLow * npvHigh > 0) {
-        // If NPV is still positive even at 1,000,000,000,000% rate, 
-        // the annualized return is practically infinite (e.g. massive profit in seconds/minutes).
-        if (npvHigh > 0) return 999999; 
-        return null; // Root cannot be bracketed
-    }
-
+    let rate = 0.1;
     for (let i = 0; i < 100; i++) {
-        const mid = (low + high) / 2;
-        const npvMid = getNPV(mid);
-
-        if (Math.abs(npvMid) < tolerance || (high - low) < 1e-6) {
-            return mid * 100;
-        }
-
-        if (npvLow * npvMid < 0) {
-            high = mid;
-            npvHigh = npvMid;
-        } else {
-            low = mid;
-            npvLow = npvMid;
-        }
+        const f = xnpv(rate);
+        const df = dxnpv(rate);
+        if (Math.abs(f) < 1e-7 || Math.abs(df) < 1e-12) break;
+        const nextRate = rate - f / df;
+        rate = nextRate <= -0.9999 ? (rate - 0.9999) / 2 : nextRate;
     }
-
-    return null;
-};
+    return rate * 100;
+}
 
 /**
  * Main engine to process trades and calculate all portfolio metrics.
@@ -159,60 +61,93 @@ export const calculatePortfolioMetrics = (trades = [], ledger = null, ledgerEntr
         !t.master_trade_id.symbol.includes('FUND')
     );
 
-    // Build true dated investor cash flows
-    let cashFlows = [];
+    // Build buy cash flows sorted chronologically, plus a single positive terminal cash flow
+    const buyFlows = [];
+    const tradeLedgerRows = [];
+    let totalClosedSellValue = 0;
+    let hasOpenTrades = false;
+    let latestSellDate = null;
 
     pureTrades.forEach(trade => {
         const qty = trade.allocation_qty || 0;
         const allocationPrice = trade.allocation_price || 0;
-        
-        const baseBuyValue = trade.total_value || (allocationPrice * qty);
+        const symbol = trade.master_trade_id?.symbol || 'TRADE';
+
+        const baseBuyValue = (allocationPrice && qty) ? (allocationPrice * qty) : (trade.total_value || 0);
         const inclusiveBuyValue = baseBuyValue + (trade.buy_brokerage || 0);
+        const buyDate = new Date(trade.buy_timestamp || trade.createdAt);
+
+        if (!isNaN(buyDate.getTime()) && inclusiveBuyValue > 0) {
+            buyFlows.push({ date: buyDate, amount: -inclusiveBuyValue });
+        }
+
+        // Record capital deployment (buy) as a DEBIT in the shared ledger
+        tradeLedgerRows.push({
+            _id: `trade-buy-${trade._id}`,
+            entry_date: buyDate,
+            act_type: 'TRADE',
+            entryCategory: 'TRADE_BUY',
+            amt_dr: inclusiveBuyValue,
+            amt_cr: 0,
+            sortOrder: 1,
+            description: `Capital Deployed (Buy): ${symbol} | ${qty} @ ₹${Number(allocationPrice).toFixed(2)}`
+        });
 
         if (trade.status === 'OPEN') {
+            hasOpenTrades = true;
             totalInvested += inclusiveBuyValue;
-            
-            const currentVal = trade.current_value || baseBuyValue;
+
+            const currentVal = trade.current_value !== undefined ? trade.current_value : baseBuyValue;
             holdingValue += currentVal;
-            
+
             const pnl = currentVal - inclusiveBuyValue;
             unrealizedPnL += pnl;
-
-            const buyDate = new Date(trade.buy_timestamp || trade.createdAt);
-            if (!isNaN(buyDate.getTime())) {
-                cashFlows.push({ date: buyDate, amount: -inclusiveBuyValue });
-            }
-
         } else if (trade.status === 'CLOSED') {
             totalInvested += inclusiveBuyValue;
             completedTradesCount++;
-            
-            const exitValue = trade.exit_value || 0;
-            const netSell = exitValue - (trade.sell_brokerage || 0);
-            const pnl = trade.client_pnl !== undefined ? trade.client_pnl : (netSell - inclusiveBuyValue);
-            
-            realizedPnL += pnl;
 
-            const buyDate = new Date(trade.buy_timestamp || trade.createdAt);
-            if (!isNaN(buyDate.getTime())) {
-                cashFlows.push({ date: buyDate, amount: -inclusiveBuyValue });
-            }
+            const exitValue = trade.exit_value || ((trade.exit_price || 0) * qty);
+            const netSell = exitValue - (trade.sell_brokerage || 0);
+            const pnl = netSell - inclusiveBuyValue;
+
+            realizedPnL += pnl;
+            totalClosedSellValue += netSell;
 
             const sellDate = new Date(trade.sell_timestamp || trade.updatedAt);
-            if (!isNaN(sellDate.getTime())) {
-                cashFlows.push({ date: sellDate, amount: netSell });
+            if (!isNaN(sellDate.getTime()) && (!latestSellDate || sellDate > latestSellDate)) {
+                latestSellDate = sellDate;
             }
+
+            // Record realized proceeds (sell) as a CREDIT in the shared ledger
+            tradeLedgerRows.push({
+                _id: `trade-sell-${trade._id}`,
+                entry_date: sellDate,
+                act_type: 'TRADE',
+                entryCategory: 'TRADE_SELL',
+                amt_dr: 0,
+                amt_cr: netSell,
+                sortOrder: 2,
+                description: `Realized Proceeds (Sell): ${symbol} | ${qty} @ ₹${Number(trade.exit_price || 0).toFixed(2)} (P&L: ${pnl >= 0 ? '+' : ''}₹${Number(pnl).toLocaleString()})`
+            });
         }
     });
 
-    if (holdingValue > 0) {
-        cashFlows.push({ date: new Date(), amount: holdingValue });
+    buyFlows.sort((a, b) => a.date.getTime() - b.date.getTime());
+
+    const cashflows = buyFlows.map(f => f.amount);
+    const dates = buyFlows.map(f => f.date);
+    const terminalValue = totalClosedSellValue + holdingValue;
+    const valuationDate = hasOpenTrades ? new Date() : (latestSellDate || new Date());
+
+    if (terminalValue > 0) {
+        cashflows.push(terminalValue);
+        dates.push(valuationDate);
     }
 
     const totalProfit = realizedPnL + unrealizedPnL;
 
-    // Extract external investor deposits/withdrawals from ledgerEntries
-    const fundEntries = (ledgerEntries || []).filter(e => 
+    // Extract external investor deposits/withdrawals from ledgerEntries (exclude static trade/M2M snapshots)
+    const fundEntries = (ledgerEntries || []).filter(e =>
         e && (
             e.entryCategory === 'FUNDS' ||
             (
@@ -226,34 +161,78 @@ export const calculatePortfolioMetrics = (trades = [], ledger = null, ledgerEntr
     );
 
     let netBaseDepositFromEntries = 0;
+    const fundLedgerRows = [];
 
     fundEntries.forEach(entry => {
-        if (entry.act_type === 'CREDIT' && (entry.amt_cr || 0) > 0) {
-            netBaseDepositFromEntries += entry.amt_cr;
-        } else if (entry.act_type === 'DEBIT' && (entry.amt_dr || 0) > 0) {
-            netBaseDepositFromEntries -= entry.amt_dr;
+        const cr = Number(entry.amt_cr) || 0;
+        const dr = Number(entry.amt_dr) || 0;
+        if (entry.act_type === 'CREDIT' && cr > 0) {
+            netBaseDepositFromEntries += cr;
+        } else if (entry.act_type === 'DEBIT' && dr > 0) {
+            netBaseDepositFromEntries -= dr;
         }
+        fundLedgerRows.push({
+            ...entry,
+            amt_cr: cr,
+            amt_dr: dr,
+            sortOrder: 0
+        });
     });
 
-    // Determine net base deposit (from ledger summary if available, else from entries, else fallback to totalInvested)
-    const baseDeposit = (ledger && ledger.baseDeposit !== undefined && ledger.baseDeposit !== 0) 
-        ? ledger.baseDeposit 
-        : (netBaseDepositFromEntries !== 0 ? netBaseDepositFromEntries : (totalInvested > 0 ? totalInvested : 0));
+    // Determine net base deposit from external FUNDS entries (or summary fallback if no entries loaded)
+    const baseDeposit = fundEntries.length > 0
+        ? netBaseDepositFromEntries
+        : (ledger && ledger.baseDeposit !== undefined ? ledger.baseDeposit : 0);
 
     // Terminal Account Value at Valuation Date (now)
     // Account total value = Cash Balance + Holding Value = baseDeposit + totalProfit
     const netAssetValue = baseDeposit + totalProfit;
+
+    // Build unified ledger rows with chronological running balance + terminal open holdings valuation
+    const allChronologicalRows = [...fundLedgerRows, ...tradeLedgerRows];
+    if (hasOpenTrades || holdingValue > 0) {
+        allChronologicalRows.push({
+            _id: 'terminal-open-valuation',
+            entry_date: valuationDate,
+            act_type: 'VALUATION',
+            entryCategory: 'TERMINAL_VALUATION',
+            amt_dr: 0,
+            amt_cr: holdingValue,
+            isTerminalValuation: true,
+            sortOrder: 3,
+            description: `Terminal Valuation (Open Holdings at CMP | Unrealized P&L: ${unrealizedPnL >= 0 ? '+' : ''}₹${Number(unrealizedPnL).toLocaleString()})`
+        });
+    }
+
+    allChronologicalRows.sort((a, b) => {
+        const timeDiff = new Date(a.entry_date).getTime() - new Date(b.entry_date).getTime();
+        if (timeDiff !== 0) return timeDiff;
+        return (a.sortOrder || 0) - (b.sortOrder || 0);
+    });
+
+    let runningBal = 0;
+    const chronologicalWithBalance = allChronologicalRows.map(row => {
+        runningBal += (Number(row.amt_cr) || 0) - (Number(row.amt_dr) || 0);
+        return { ...row, balance: runningBal };
+    });
+
+    const ledgerRows = chronologicalWithBalance.reverse();
+    const closingBalance = runningBal;
 
     const profitPercent = totalInvested > 0 ? (totalProfit / totalInvested) * 100 : 0;
     const breakevenPercent = holdingValue > 0 ? (totalProfit / holdingValue) * 100 : 0;
     
     // Calculate XIRR
     let xirrPercent = null;
-    if (cashFlows.length >= 2) {
-        xirrPercent = calculateXIRR(cashFlows);
-        // Fallback for extreme intra-day trades where annualized rate approaches mathematical infinity
-        if (xirrPercent >= 999999) {
-            xirrPercent = profitPercent;
+    if (cashflows.length >= 2 && terminalValue > 0) {
+        const toUtcDay = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+        const firstDay = toUtcDay(dates[0]);
+        const lastDay = Math.max(...dates.map(toUtcDay));
+        if (lastDay > firstDay) {
+            const rawXirr = calculateXIRR(cashflows, dates);
+            if (!isNaN(rawXirr) && isFinite(rawXirr)) {
+                xirrPercent = rawXirr >= 999999 ? profitPercent : rawXirr;
+            }
         }
     }
 
@@ -267,6 +246,8 @@ export const calculatePortfolioMetrics = (trades = [], ledger = null, ledgerEntr
         breakevenPercent,
         xirrPercent,
         netAssetValue,
+        closingBalance,
+        ledgerRows,
         completedTradesCount,
         pureTrades
     };

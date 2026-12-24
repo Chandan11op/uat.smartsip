@@ -3,6 +3,7 @@ import api from '../services/api';
 import Layout from '../components/Layout';
 import Loader from '../components/Loader';
 import { formatDate } from '../utils/dateFormatter';
+import { calculatePortfolioMetrics } from '../utils/financialCalculator';
 
 const Ledger = () => {
     const [loading, setLoading] = useState(true);
@@ -27,28 +28,18 @@ const Ledger = () => {
         const fetchLedger = async () => {
             try {
                 setLoading(true);
-                const { data } = await api.get('/user-ledger/entries');
-                console.log("RAW LEDGER DATA:", data);
-                if (!Array.isArray(data)) {
-                    console.error("Ledger data is not an array:", data);
-                    setLedger([]);
-                    return;
-                }
-                // Calculate Running Balance on the Frontend for display accuracy
-                // Backend sends data sorted { entry_date: -1 } (newest first).
-                let currentBal = 0;
-                // Reverse to compute balance chronologically (oldest first)
-                const chronologicalData = [...data].reverse().map(entry => {
-                    if (entry.amt_cr > 0) currentBal += entry.amt_cr;
-                    if (entry.amt_dr > 0) currentBal -= entry.amt_dr;
-                    return { ...entry, balance: currentBal };
-                });
+                const [entriesRes, tradesRes] = await Promise.all([
+                    api.get('/user-ledger/entries').catch(() => ({ data: [] })),
+                    api.get('/trades/my-allocations/list').catch(() => ({ data: [] }))
+                ]);
 
-                // Revert back to newest-first for the UI table
-                const calculatedData = chronologicalData.reverse();
+                const entries = Array.isArray(entriesRes.data) ? entriesRes.data : [];
+                const trades = Array.isArray(tradesRes.data) ? tradesRes.data : [];
 
-                setLedger(calculatedData);
-                setRunningBalance(currentBal);
+                // Derive ledger rows and closing balance from the single shared accounting engine
+                const metrics = calculatePortfolioMetrics(trades, null, entries);
+                setLedger(metrics.ledgerRows);
+                setRunningBalance(metrics.closingBalance);
             } catch (error) {
                 console.error("Error fetching ledger:", error);
             } finally {
@@ -78,8 +69,8 @@ const Ledger = () => {
                     </div>
                     <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Closing Balance</div>
-                        <div className="text-up" style={{ fontSize: '1.5rem', fontWeight: '700' }}>
-                            ₹ {runningBalance.toLocaleString()}
+                        <div className={runningBalance >= 0 ? "text-up" : "text-down"} style={{ fontSize: '1.5rem', fontWeight: '700' }}>
+                            ₹ {runningBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </div>
                     </div>
                 </div>
@@ -127,8 +118,11 @@ const Ledger = () => {
                     {filteredLedger.map(row => {
                         const isCredit = row.amt_cr > 0;
                         const isDebit = row.amt_dr > 0;
+                        const borderColor = row.isTerminalValuation
+                            ? 'var(--primary)'
+                            : (isCredit ? 'var(--success)' : (isDebit ? 'var(--danger)' : 'var(--border)'));
                         return (
-                            <div className="box-table-row" key={row._id} style={{ gridTemplateColumns: 'minmax(120px, 1fr) 2fr 1fr 1fr 1.2fr', borderLeft: `4px solid ${isCredit ? 'var(--success)' : (isDebit ? 'var(--danger)' : 'var(--border)')}` }}>
+                            <div className="box-table-row" key={row._id} style={{ gridTemplateColumns: 'minmax(120px, 1fr) 2fr 1fr 1fr 1.2fr', borderLeft: `4px solid ${borderColor}` }}>
                                 <div className="box-table-cell">
                                     <span className="cell-label">Date</span>
                                     {formatDate(row.entry_date)}

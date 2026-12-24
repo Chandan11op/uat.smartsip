@@ -45,17 +45,14 @@ const Dashboard = () => {
                 setTrades(validTrades.sort((a, b) => new Date(b.buy_timestamp) - new Date(a.buy_timestamp)));
                 setLedgerSummary(statsRes.data);
 
-                // Process ledger entries for running balance
-                const sortedEntries = [...ledgerEntriesRes.data].reverse();
-                let currentBal = 0;
-                const withBalance = sortedEntries.map(entry => {
-                    currentBal += (entry.amt_cr || 0) - (entry.amt_dr || 0);
-                    return { ...entry, runningBalance: currentBal };
-                });
-                setLedgerEntries(withBalance.reverse().slice(0, 2));
-
                 const computedMetrics = calculatePortfolioMetrics(tradesRes.data, statsRes.data, ledgerEntriesRes.data);
                 setMetrics(computedMetrics);
+                setLedgerEntries(
+                    computedMetrics.ledgerRows.slice(0, 2).map(row => ({
+                        ...row,
+                        runningBalance: row.balance
+                    }))
+                );
             } catch (error) {
                 console.error("Error fetching user data:", error);
             } finally {
